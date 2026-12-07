@@ -13,7 +13,7 @@ This document is the single source of truth for AI agents (Antigravity, Codex, C
 
 ### Core Architectural Principles
 1. **Anti-API-Spam**: Do not poll provider endpoints in tight loops. Cache exact reset timestamps locally in `state.json`. While a 5-hour window is active, sleep until the scheduled deadline.
-2. **Zero Quota Waste**: Pings must use the smallest, cheapest supported model (`gpt-5.6-luna` for Codex, `gemini-3.8-flash-low` for Antigravity) with low/zero reasoning effort and headless/ephemeral execution so minimal quota is consumed.
+2. **Zero Quota Waste**: Pings must use the smallest, cheapest supported model (`gpt-5.6-luna` for Codex, `gemini-4-hydrogen-low` for Antigravity Gemini, `claude-sonnet-5-5-low` for Antigravity Claude/GPT) with low/zero reasoning effort and headless/ephemeral execution so minimal quota is consumed.
 3. **Sleep-Resilient**: Laptops sleep for hours. The scheduler uses coarse ticks and clock jump detection to safely recover on wake, wait for Wi-Fi re-association, and refresh provider status immediately.
 4. **Zero-Configuration**: Automatically auto-detects installed tools and local OAuth credentials.
 
@@ -108,13 +108,13 @@ Whenever modifying core logic or shipping bug fixes, **always** follow this exac
 ### Antigravity (`src/provider/antigravity.rs`)
 - **Binary**: `agy`. Uses `resolve_binary_path("agy")` across Homebrew and user bins.
 - **Usage Command**: `agy -p /usage --output-format json --print-timeout 30s` executed in `~/.local/share/ai-limit-ping/sandbox`.
-- **Reset Logic**: The regular track reads `gemini-5h` plus `gemini-weekly`. A separate `antigravity-argon` track reads only `gemini-argon-wtu-weekly`; never infer Argon quota from the regular Gemini weekly bucket. Reset times are RFC3339 UTC.
+- **Reset Logic**: The Gemini track reads `gemini-5h` plus `gemini-weekly`. The independent `antigravity-claude` track reads `3p-5h` plus `3p-weekly`, shared by Claude and GPT models. Both use five-hour scheduling. Reset times are RFC3339 UTC.
 - **Headless Ping**:
   ```bash
-  agy -p ok --sandbox --output-format json --effort low --model gemini-3.8-flash-low
+  agy -p ok --sandbox --output-format json --model gemini-4-hydrogen-low
   ```
-- **Separate Weekly Ping**: `agy -p ok --sandbox --output-format json --effort low --model gemini-4-argon-low`. The daemon requires a successful live usage check with exactly `remaining_fraction == 1.0`; any consumption, missing bucket, or failed query must prevent the ping. Cache the consumed weekly deadline until reset or wake; never substitute a synthetic 5-hour deadline.
-- **Manual Pings**: `alp ping`, `alp ping all`, and `alp ping antigravity` include both tracks. `alp ping antigravity-argon` targets only Argon. Enabling/disabling `antigravity` controls both tracks. Keep the normal 5-hour Flash Low ping unchanged.
+- **Claude/GPT Ping**: `agy -p ok --sandbox --output-format json --model claude-sonnet-5-5-low`. Low effort is encoded in the model ID; do not add `--effort` for these per-effort IDs.
+- **Manual Pings**: `alp ping`, `alp ping all`, and `alp ping antigravity` include both tracks. `alp ping antigravity-claude` targets only the AGY Claude/GPT quota. Enabling/disabling `antigravity` controls both tracks. There is no separate Carbon or legacy Argon weekly ping.
 
 ### Claude Code (`src/provider/claude.rs`)
 - **Credentials**: Extracts OAuth token from macOS Keychain (`Claude Code-credentials`) or `~/.claude/.credentials.json`.

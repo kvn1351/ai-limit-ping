@@ -17,7 +17,7 @@ pub struct Config {
     /// Override model for Codex (e.g. "gpt-5.6-luna", or None for cheapest/default)
     pub codex_model: Option<String>,
 
-    /// Override model for Antigravity (e.g. "gemini-3.8-flash-low", or None for default)
+    /// Override model for the Gemini quota ping (e.g. "gemini-4-hydrogen-low")
     pub antigravity_model: Option<String>,
 
     /// Override model for Claude Code (or None for default)
@@ -38,7 +38,7 @@ impl Default for Config {
                 "claude".to_string(),
             ],
             codex_model: Some("gpt-5.6-luna".to_string()),
-            antigravity_model: Some("gemini-3.8-flash-low".to_string()),
+            antigravity_model: Some("gemini-4-hydrogen-low".to_string()),
             claude_model: None,
             notify: true,
         }

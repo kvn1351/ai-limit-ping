@@ -23,8 +23,8 @@ Many AI subscriptions, especially at lower tiers, don't run on fixed global rese
 - **Network-Aware**: When resuming from sleep, Wi-Fi can take a few seconds to connect. `alp` waits for network connectivity before attempting queries or pings instead of failing prematurely.
 - **Official Headless Triggers**: Uses official CLI non-interactive modes with sandbox flags, leaving zero conversation clutter in your history:
   - **Codex**: `codex exec --ephemeral --json --sandbox read-only ...`
-  - **Antigravity**: `agy -p "ok" --sandbox --output-format json --effort low --model gemini-3.8-flash-low`
-  - **Antigravity Argon**: `agy -p "ok" --sandbox --output-format json --effort low --model gemini-4-argon-low`
+  - **Antigravity Gemini**: `agy -p "ok" --sandbox --output-format json --model gemini-4-hydrogen-low`
+  - **Antigravity Claude/GPT quota**: `agy -p "ok" --sandbox --output-format json --model claude-sonnet-5-5-low`
   - **Claude Code**: `claude -p "ok" --no-session-persistence --tools ""`
 - **Zero-Configuration Setup**: Works out of the box without any initial configuration. Intelligent defaults are automatically generated on first run.
 - **Zero-Quota Usage Checks**: Reads usage from read-only endpoints without spending any user quota.
@@ -40,7 +40,7 @@ Many AI subscriptions, especially at lower tiers, don't run on fixed global rese
 | Provider | CLI Tool | Read Limits (0 Quota) | Headless Ping | Auth Source |
 |---|---|---|---|---|
 | **Codex** | `codex` | Direct GET `/wham/usage` | `codex exec --ephemeral --sandbox read-only` | `~/.codex/auth.json` (auto-refreshed via OpenAI OAuth) |
-| **Antigravity** | `agy` | Zero-turn CLI: `agy -p "/usage"` | Flash Low for the 5h window; Argon Low for its separate weekly window | `~/.gemini/antigravity-cli/antigravity-oauth-token` |
+| **Antigravity** | `agy` | Zero-turn CLI: `agy -p "/usage"` | Hydrogen Low for Gemini; Sonnet Low for the shared Claude/GPT quota | `~/.gemini/antigravity-cli/antigravity-oauth-token` |
 | **Claude Code** | `claude` | Direct GET `/api/oauth/usage` | `claude -p "ok" --no-session-persistence --tools ""` | macOS Keychain (`Claude Code-credentials`) or `~/.claude/.credentials.json` |
 
 ---
@@ -146,8 +146,8 @@ alp ping --dry-run
 
 # Trigger a manual ping right now
 alp ping codex
-alp ping antigravity       # Separately ping Flash Low and Argon Low
-alp ping antigravity-argon # Ping only Argon Low
+alp ping antigravity        # Ping Hydrogen Low and Sonnet Low
+alp ping antigravity-claude # Ping only Sonnet Low through AGY
 alp ping all
 
 # Run foreground watcher with live countdowns
@@ -159,24 +159,21 @@ alp update
 
 ### Antigravity quota tracks
 
-Antigravity keeps two independent weekly limits. `alp status` preserves both:
+Antigravity has independent Gemini and Claude/GPT quotas. `alp status` shows both:
 
 | Track | Ping model | Quota buckets | Daemon behavior |
 |---|---|---|---|
-| Antigravity | `gemini-3.8-flash-low` | `gemini-5h` and `gemini-weekly` | Existing 5-hour reset scheduling |
-| Antigravity Argon | `gemini-4-argon-low` | `gemini-argon-wtu-weekly` | Ping only after a live check confirms exactly 100% remaining |
+| Antigravity | `gemini-4-hydrogen-low` | `gemini-5h` and `gemini-weekly` | Ping when the Gemini five-hour window is free |
+| Antigravity Claude | `claude-sonnet-5-5-low` | `3p-5h` and `3p-weekly` | Independently ping when the Claude/GPT five-hour window is free |
 
-Manual `alp ping` / `alp ping all` include both models; `alp ping antigravity`
-also sends two separate pings regardless of whether their windows are already active.
-The daemon does not ping Argon again while any of its weekly quota is used, even
-if an old reset timestamp has passed. It caches the weekly deadline and refreshes
-on startup, wake, or reset; missing or failed Argon usage checks never authorize a ping.
-The separate Argon bucket is required: its quota is not inferred from the regular
-Gemini weekly bucket.
+`alp ping`, `alp ping all`, and `alp ping antigravity` include both models.
+`alp ping antigravity-claude` sends only the AGY Sonnet ping; `alp ping claude`
+still targets the separate Claude Code CLI.
 
-Keeping `"antigravity"` (or `"agy"`) in `enabled_providers` enables both tracks;
-removing it disables both. `antigravity_model` still controls only the regular
-5-hour ping and defaults to Flash Low. The separate weekly ping uses Argon Low.
+Keeping `"antigravity"` (or `"agy"`) in `enabled_providers` enables both tracks.
+`antigravity_model` overrides only the Gemini ping. Low effort is encoded in the
+model IDs; no separate `--effort` flag is passed. There is no separate Carbon or
+legacy Argon weekly ping: Gemini models share the Gemini quota.
 
 ---
 

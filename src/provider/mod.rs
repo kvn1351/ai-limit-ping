@@ -8,22 +8,6 @@ use crate::reset_credits::ResetCreditInventory;
 use crate::config::Config;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LimitWindow {
-    #[default]
-    FiveHour,
-    Weekly,
-}
-
-impl LimitWindow {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::FiveHour => "5-hour",
-            Self::Weekly => "weekly",
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct UsageSnapshot {
@@ -54,9 +38,6 @@ pub trait Provider: Send + Sync {
     fn id(&self) -> &'static str;
     fn display_name(&self) -> &'static str;
 
-    fn limit_window(&self) -> LimitWindow {
-        LimitWindow::FiveHour
-    }
 
     /// CLI target that includes this provider's quota tracks.
     fn ping_target(&self) -> &'static str {
@@ -92,7 +73,7 @@ pub fn enabled_providers(config: &Config) -> Vec<Arc<dyn Provider>> {
         providers.push(Arc::new(antigravity::AntigravityProvider::new(
             config.antigravity_model.clone(),
         )));
-        providers.push(Arc::new(antigravity::AntigravityProvider::argon()));
+        providers.push(Arc::new(antigravity::AntigravityProvider::claude()));
     }
     if config.enabled_providers.iter().any(|p| p == "claude") {
         providers.push(Arc::new(claude::ClaudeProvider::new(config.claude_model.clone())));
@@ -188,7 +169,7 @@ mod tests {
             ..Config::default()
         };
         let ids: Vec<_> = enabled_providers(&config).iter().map(|p| p.id()).collect();
-        assert_eq!(ids, ["codex", "antigravity", "antigravity-argon"]);
+        assert_eq!(ids, ["codex", "antigravity", "antigravity-claude"]);
     }
 
     #[test]
@@ -207,6 +188,6 @@ mod tests {
             ..Config::default()
         };
         let ids: Vec<_> = enabled_providers(&config).iter().map(|p| p.id()).collect();
-        assert_eq!(ids, ["antigravity", "antigravity-argon"]);
+        assert_eq!(ids, ["antigravity", "antigravity-claude"]);
     }
 }

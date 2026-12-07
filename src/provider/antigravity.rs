@@ -1,4 +1,4 @@
-use super::{LimitWindow, PingResult, Provider, UsageSnapshot};
+use super::{PingResult, Provider, UsageSnapshot};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -28,7 +28,6 @@ struct AgyUsageData {
 
 #[derive(Debug, Deserialize)]
 struct AgyGroup {
-    name: Option<String>,
     buckets: Option<Vec<AgyBucket>>,
 }
 
@@ -42,20 +41,26 @@ struct AgyBucket {
     reset_time: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum Quota {
+    Gemini,
+    Claude,
+}
+
 pub struct AntigravityProvider {
     custom_model: Option<String>,
-    window: LimitWindow,
+    quota: Quota,
 }
 
 impl AntigravityProvider {
     pub fn new(custom_model: Option<String>) -> Self {
-        Self { custom_model, window: LimitWindow::FiveHour }
+        Self { custom_model, quota: Quota::Gemini }
     }
 
-    pub fn argon() -> Self {
+    pub fn claude() -> Self {
         Self {
             custom_model: None,
-            window: LimitWindow::Weekly,
+            quota: Quota::Claude,
         }
     }
 
@@ -70,7 +75,7 @@ impl AntigravityProvider {
     }
 }
 
-fn parse_usage_output(stdout: &str, now: DateTime<Utc>, window: LimitWindow) -> Result<UsageSnapshot> {
+fn parse_usage_output(stdout: &str, now: DateTime<Utc>, quota: Quota) -> Result<UsageSnapshot> {
     let parsed: AgyUsageOutput = serde_json::from_str(stdout)
         .with_context(|| format!("Failed to parse agy /usage JSON: {}", stdout))?;
 
@@ -80,52 +85,21 @@ fn parse_usage_output(stdout: &str, now: DateTime<Utc>, window: LimitWindow) -> 
         .and_then(|d| d.groups)
         .unwrap_or_default();
 
-    if window == LimitWindow::Weekly {
-        let bucket = groups
-            .into_iter()
-            .flat_map(|group| group.buckets.unwrap_or_default())
-            .find(|bucket| bucket.id.as_deref() == Some("gemini-argon-wtu-weekly"))
-            .context("agy /usage did not return the separate Argon weekly quota")?;
-        let remaining = bucket.remaining_fraction
-            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
-            .context("Argon weekly quota has no valid remaining_fraction")?;
-        let used_percent = (1.0 - remaining) * 100.0;
-        let is_active = remaining < 1.0;
-        let resets_at = if is_active {
-            Some(DateTime::parse_from_rfc3339(
-                bucket.reset_time.as_deref().context("Argon weekly quota has no reset_time")?,
-            ).context("Invalid Argon weekly reset_time")?.with_timezone(&Utc))
-        } else {
-            // Full quota has a sliding placeholder, not an anchored weekly deadline.
-            None
-        };
-        return Ok(UsageSnapshot {
-            is_active,
-            resets_at,
-            used_percent: Some(used_percent),
-            secondary_resets_at: None,
-            secondary_used_percent: None,
-            summary: if is_active {
-                format!("Argon weekly quota active ({:.6}% used)", used_percent)
-            } else {
-                "Argon weekly quota is full (ready for ping)".to_string()
-            },
-        });
-    }
+    let (primary_id, weekly_id) = match quota {
+        Quota::Gemini => ("gemini-5h", "gemini-weekly"),
+        Quota::Claude => ("3p-5h", "3p-weekly"),
+    };
 
     let mut primary_5h_bucket: Option<AgyBucket> = None;
     let mut weekly_bucket: Option<AgyBucket> = None;
 
     for group in groups {
-        let group_name = group.name.unwrap_or_default();
         for bucket in group.buckets.unwrap_or_default() {
             let id = bucket.id.as_deref().unwrap_or_default();
-            let window = bucket.window.as_deref().unwrap_or_default();
 
-            if id == "gemini-5h" || (window == "5h" && group_name == "Gemini Models") {
+            if id == primary_id {
                 primary_5h_bucket = Some(bucket);
-            } else if id == "gemini-weekly" || (window == "weekly" && group_name == "Gemini Models")
-            {
+            } else if id == weekly_id {
                 weekly_bucket = Some(bucket);
             }
         }
@@ -135,7 +109,10 @@ fn parse_usage_output(stdout: &str, now: DateTime<Utc>, window: LimitWindow) -> 
     let mut used_percent: Option<f64> = None;
     let mut is_active = false;
 
-    if let Some(b) = primary_5h_bucket {
+    let primary_5h_bucket = primary_5h_bucket
+        .with_context(|| format!("agy /usage did not return the {primary_id} quota"))?;
+    {
+        let b = primary_5h_bucket;
         // A future reset with 100% remaining is agy's idle sliding-window placeholder, not an active window.
         let has_usage = b
             .remaining_fraction
@@ -202,22 +179,19 @@ fn parse_usage_output(stdout: &str, now: DateTime<Utc>, window: LimitWindow) -> 
 #[async_trait]
 impl Provider for AntigravityProvider {
     fn id(&self) -> &'static str {
-        match self.window {
-            LimitWindow::FiveHour => "antigravity",
-            LimitWindow::Weekly => "antigravity-argon",
+        match self.quota {
+            Quota::Gemini => "antigravity",
+            Quota::Claude => "antigravity-claude",
         }
     }
 
     fn display_name(&self) -> &'static str {
-        match self.window {
-            LimitWindow::FiveHour => "Antigravity",
-            LimitWindow::Weekly => "Antigravity Argon",
+        match self.quota {
+            Quota::Gemini => "Antigravity",
+            Quota::Claude => "Antigravity Claude",
         }
     }
 
-    fn limit_window(&self) -> LimitWindow {
-        self.window
-    }
 
     fn ping_target(&self) -> &'static str {
         "antigravity"
@@ -258,16 +232,16 @@ impl Provider for AntigravityProvider {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        parse_usage_output(&stdout, Utc::now(), self.window)
+        parse_usage_output(&stdout, Utc::now(), self.quota)
     }
     async fn trigger_ping(&self, dry_run: bool) -> Result<PingResult> {
         let bin = Self::resolve_agy_binary();
         let model = self
             .custom_model
             .as_deref()
-            .unwrap_or(match self.window {
-                LimitWindow::FiveHour => "gemini-3.8-flash-low",
-                LimitWindow::Weekly => "gemini-4-argon-low",
+            .unwrap_or(match self.quota {
+                Quota::Gemini => "gemini-4-hydrogen-low",
+                Quota::Claude => "claude-sonnet-5-5-low",
             });
         let args = vec![
             "-p".to_string(),
@@ -275,8 +249,6 @@ impl Provider for AntigravityProvider {
             "--sandbox".to_string(),
             "--output-format".to_string(),
             "json".to_string(),
-            "--effort".to_string(),
-            "low".to_string(),
             "--model".to_string(),
             model.to_string(),
         ];
@@ -311,10 +283,7 @@ impl Provider for AntigravityProvider {
             provider: self.id().to_string(),
             command: cmd_display,
             success: true,
-            message: match self.window {
-                LimitWindow::FiveHour => "New 5h window successfully started",
-                LimitWindow::Weekly => "Argon weekly quota ping sent",
-            }.to_string(),
+            message: "New 5h window successfully started".to_string(),
         })
     }
 
@@ -333,78 +302,45 @@ mod tests {
             .with_timezone(&Utc)
     }
 
-    fn mixed_usage(remaining: Option<f64>, reset: Option<&str>) -> String {
-        serde_json::json!({
+    #[test]
+    fn quota_tracks_read_only_their_own_shared_buckets() {
+        let stdout = serde_json::json!({
             "command": {"data": {"groups": [
                 {"name": "Gemini Models", "buckets": [
                     {"id": "gemini-5h", "remaining_fraction": 0.75,
                      "reset_time": "2026-10-12T05:00:00Z"},
-                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.8,
+                    {"id": "gemini-weekly", "remaining_fraction": 0.8,
                      "reset_time": "2026-10-17T00:00:00Z"}
                 ]},
-                {"name": "Gemini 4 Argon", "buckets": [
-                    {"id": "gemini-argon-wtu-weekly", "window": "weekly",
-                     "remaining_fraction": remaining, "reset_time": reset}
+                {"name": "Claude and GPT models", "buckets": [
+                    {"id": "3p-5h", "remaining_fraction": 0.5,
+                     "reset_time": "2026-10-12T03:00:00Z"},
+                    {"id": "3p-weekly", "remaining_fraction": 0.6,
+                     "reset_time": "2026-10-18T00:00:00Z"}
                 ]}
             ]}}
-        }).to_string()
-    }
-
-    #[test]
-    fn full_argon_quota_does_not_use_the_sliding_reset_placeholder() {
-        let snapshot = parse_usage_output(
-            &mixed_usage(Some(1.0), Some("2026-10-19T00:00:00Z")),
-            test_time("2026-10-12T00:00:00Z"),
-            LimitWindow::Weekly,
-        ).unwrap();
-        assert_eq!(snapshot.used_percent, Some(0.0));
-        assert!(!snapshot.is_active);
-        assert_eq!(snapshot.resets_at, None);
-    }
-
-    #[test]
-    fn tiny_argon_usage_is_not_rounded_to_full_quota() {
-        let snapshot = parse_usage_output(
-            &mixed_usage(Some(0.999999999), Some("2026-10-19T00:00:00Z")),
-            test_time("2026-10-12T00:00:00Z"),
-            LimitWindow::Weekly,
-        ).unwrap();
-        assert!(snapshot.used_percent.unwrap() > 0.0);
-        assert!(snapshot.is_active);
-        assert_eq!(snapshot.resets_at, Some(test_time("2026-10-19T00:00:00Z")));
-    }
-
-    #[test]
-    fn missing_or_invalid_argon_usage_cannot_be_treated_as_full() {
-        for remaining in [None, Some(-0.1), Some(1.1)] {
-            assert!(parse_usage_output(
-                &mixed_usage(remaining, Some("2026-10-19T00:00:00Z")),
-                test_time("2026-10-12T00:00:00Z"),
-                LimitWindow::Weekly,
-            ).is_err());
+        }).to_string();
+        let now = test_time("2026-10-12T00:00:00Z");
+        for (quota, used, reset, weekly_used, weekly_reset) in [
+            (Quota::Gemini, 25.0, "2026-10-12T05:00:00Z", 20.0, "2026-10-17T00:00:00Z"),
+            (Quota::Claude, 50.0, "2026-10-12T03:00:00Z", 40.0, "2026-10-18T00:00:00Z"),
+        ] {
+            let snapshot = parse_usage_output(&stdout, now, quota).unwrap();
+            assert!(snapshot.is_active);
+            assert_eq!(snapshot.used_percent, Some(used));
+            assert_eq!(snapshot.resets_at, Some(test_time(reset)));
+            assert!((snapshot.secondary_used_percent.unwrap() - weekly_used).abs() < 1e-10);
+            assert_eq!(snapshot.secondary_resets_at, Some(test_time(weekly_reset)));
         }
-        assert!(parse_usage_output(
-            &mixed_usage(Some(0.9), None),
-            test_time("2026-10-12T00:00:00Z"),
-            LimitWindow::Weekly,
-        ).is_err());
-        assert!(parse_usage_output(
-            r#"{"command":{"data":{"groups":[]}}}"#,
-            test_time("2026-10-12T00:00:00Z"),
-            LimitWindow::Weekly,
-        ).is_err());
     }
 
     #[test]
-    fn argon_bucket_does_not_replace_the_regular_gemini_weekly_limit() {
-        let snapshot = parse_usage_output(
-            &mixed_usage(Some(1.0), Some("2026-10-19T00:00:00Z")),
-            test_time("2026-10-12T00:00:00Z"),
-            LimitWindow::FiveHour,
-        ).unwrap();
-        assert_eq!(snapshot.used_percent, Some(25.0));
-        assert!((snapshot.secondary_used_percent.unwrap() - 20.0).abs() < 1e-10);
-        assert_eq!(snapshot.secondary_resets_at, Some(test_time("2026-10-17T00:00:00Z")));
+    fn missing_track_cannot_be_mistaken_for_unused_quota() {
+        let stdout = r#"{"command":{"data":{"groups":[{"buckets":[
+            {"id":"gemini-5h","remaining_fraction":1.0},
+            {"id":"gemini-weekly","remaining_fraction":1.0}
+        ]}]}}}"#;
+        assert!(parse_usage_output(stdout, Utc::now(), Quota::Claude).is_err());
     }
 
     #[test]
@@ -425,7 +361,7 @@ mod tests {
             }
         }"#;
 
-        let snapshot = parse_usage_output(stdout, test_time("2026-10-12T00:00:00Z"), LimitWindow::FiveHour).unwrap();
+        let snapshot = parse_usage_output(stdout, test_time("2026-10-12T00:00:00Z"), Quota::Gemini).unwrap();
 
         assert_eq!(snapshot.used_percent, Some(0.0));
         assert!(!snapshot.is_active);
@@ -450,7 +386,7 @@ mod tests {
             }
         }"#;
 
-        let snapshot = parse_usage_output(stdout, test_time("2026-10-12T00:00:00Z"), LimitWindow::FiveHour).unwrap();
+        let snapshot = parse_usage_output(stdout, test_time("2026-10-12T00:00:00Z"), Quota::Gemini).unwrap();
 
         assert_eq!(snapshot.used_percent, Some(25.0));
         assert!(snapshot.is_active);

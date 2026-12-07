@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::daemon::DaemonManager;
-use crate::provider::{codex::CodexProvider, enabled_providers, LimitWindow, Provider};
+use crate::provider::{codex::CodexProvider, enabled_providers, Provider};
 use crate::reset_credits::ResetCreditInventory;
 use crate::scheduler::Scheduler;
 use crate::state::AppState;
@@ -35,7 +35,7 @@ pub enum Commands {
 
     /// Trigger a synthetic ping immediately for enabled providers
     Ping {
-        /// Enabled provider to ping: codex, antigravity (both models), antigravity-argon, claude, or all
+        /// Enabled provider to ping: codex, antigravity (Hydrogen and Claude), antigravity-claude, claude, or all
         #[arg(default_value = "all")]
         provider: String,
 
@@ -477,7 +477,7 @@ async fn handle_status(config: &Config, refresh: bool) -> Result<()> {
             match p.fetch_usage().await {
                 Ok(u) => {
                     println!("{}", "done".green());
-                    prov_state.apply_usage(&u, p.limit_window());
+                    prov_state.apply_usage(&u);
                     state.set_provider(prov_state.clone());
                     let _ = state.save();
                 }
@@ -487,13 +487,8 @@ async fn handle_status(config: &Config, refresh: bool) -> Result<()> {
             }
         }
 
-        let ready_badge = match prov_state.window {
-            LimitWindow::FiveHour => "WINDOW FREE (Ready for ping)",
-            LimitWindow::Weekly => "QUOTA FULL (Ready for ping)",
-        };
-        let status_badge = if p.limit_window() == LimitWindow::Weekly && prov_state.used_percent.is_none() {
-            "UNKNOWN (refresh required)".yellow().bold().to_string()
-        } else if prov_state.is_active {
+        let ready_badge = "WINDOW FREE (Ready for ping)";
+        let status_badge = if prov_state.is_active {
             if let Some(reset) = prov_state.window_resets_at {
                 if reset > now {
                     let diff = (reset - now).num_seconds();
@@ -537,10 +532,7 @@ async fn handle_status(config: &Config, refresh: bool) -> Result<()> {
         println!("  Status:          {}", status_badge);
 
         if let Some(used) = prov_state.used_percent {
-            match prov_state.window {
-                LimitWindow::FiveHour => println!("  5h Window Used:  {:.1}%", used),
-                LimitWindow::Weekly => println!("  Weekly Used:     {:.6}%", used),
-            }
+            println!("  5h Window Used:  {:.1}%", used);
         }
 
         if let Some(sec_used) = prov_state.secondary_used_percent {
@@ -601,7 +593,6 @@ async fn handle_ping(config: &Config, target: &str, dry_run: bool) -> Result<()>
                     let mut prov_state = state.get_provider_cloned(id, p.display_name());
                     prov_state.last_ping_at = Some(Utc::now());
                     prov_state.last_ping_status = Some(res.message);
-                    prov_state.window = p.limit_window();
                     state.set_provider(prov_state);
                     let _ = state.save();
                 }
